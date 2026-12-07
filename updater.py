@@ -1,13 +1,11 @@
-import base64
 import os
 import re
 import subprocess
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
 
 from trustifi import __version__
 
-API_URL = "https://api.github.com/repos/chromium/chromium/contents/{path}?ref=main"
+GITHUB_REPO = "chromium/chromium"
+API_PATH = f"repos/{GITHUB_REPO}/contents/{{path}}?ref=main"
 
 TEXTPROTO_PATH = "net/data/ssl/chrome_root_store/root_store.textproto"
 CERTS_PATH = "net/data/ssl/chrome_root_store/root_store.certs"
@@ -20,35 +18,38 @@ def run(cmd: list[str]) -> None:
     subprocess.run(cmd, check=True, timeout=30)
 
 
-def github_request(path: str) -> bytes:
+def gh_api_get_file(path: str) -> bytes:
     path = path.lstrip("/")
-    url = API_URL.format(path=path)
-
-    headers = {
-        "Accept": "application/vnd.github+json",
-    }
-
-    token = os.environ.get("GH_TOKEN")
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-
-    req = Request(url, headers=headers)
 
     try:
-        with urlopen(req, timeout=30) as r:
-            import json
+        result = subprocess.run(
+            [
+                "gh",
+                "api",
+                API_PATH.format(path=path),
+                "--header",
+                "Accept: application/vnd.github.raw",
+            ],
+            check=True,
+            capture_output=True,
+            timeout=60,
+        )
+    except subprocess.CalledProcessError as e:
+        detail = (
+            e.stderr.decode(errors="replace").strip() or f"exit code {e.returncode}"
+        )
+        raise RuntimeError(f"gh api failed for {path}: {detail}") from e
+    except subprocess.TimeoutExpired as e:
+        raise RuntimeError(f"gh api timed out for {path}") from e
 
-            data = json.loads(r.read().decode("utf-8"))
-            if data.get("encoding") != "base64":
-                raise ValueError("Unexpected encoding from GitHub API")
+    if not result.stdout:
+        raise RuntimeError(f"gh api returned an empty response for {path}")
 
-            return base64.b64decode(data["content"])
-    except HTTPError as e:
-        raise RuntimeError(f"GitHub API request failed: {e}") from e
+    return result.stdout
 
 
 def get_file(path: str) -> str:
-    return github_request(path).decode("utf-8")
+    return gh_api_get_file(path).decode("utf-8")
 
 
 def extract_version(text: str) -> str:
